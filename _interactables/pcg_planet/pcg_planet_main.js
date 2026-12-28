@@ -1,4 +1,4 @@
-import * as Phaser from "https://cdn.jsdelivr.net/npm/phaser@3/dist/phaser.esm.js";
+import * as Phaser from "https://unpkg.com/phaser@3/dist/phaser.esm.js";
 
 class Planet {
   constructor(planetType, planetSafety, interestingFeatures, planetColor, planetName, planetSize, offset){
@@ -146,6 +146,57 @@ const PLANET_RADIUS = {
   Large: 56
 };
 
+const PLANET_SHEET = {
+  key: "planet_type_a",
+  anim: "planet_type_a_spin",
+  frameWidth: 128,
+  frameHeight: 128,
+  frameCount: 158,
+  contentSize: 35,
+  atlasColumns: 16
+};
+
+function loadImage(url) {
+  return new Promise((resolve, reject) => {
+    const image = new Image();
+    image.onload = () => resolve(image);
+    image.onerror = () => reject(new Error(`Failed to load ${url}`));
+    image.src = url;
+  });
+}
+
+function packPlanetSheet(image) {
+  const frameWidth = PLANET_SHEET.frameWidth;
+  const frameHeight = PLANET_SHEET.frameHeight;
+  const frameCount = Math.floor(image.width / frameWidth);
+  const columns = PLANET_SHEET.atlasColumns;
+  const rows = Math.ceil(frameCount / columns);
+  const canvas = document.createElement("canvas");
+  canvas.width = columns * frameWidth;
+  canvas.height = rows * frameHeight;
+
+  const context = canvas.getContext("2d");
+  context.imageSmoothingEnabled = false;
+
+  for (let i = 0; i < frameCount; i++) {
+    const column = i % columns;
+    const row = Math.floor(i / columns);
+    context.drawImage(
+      image,
+      i * frameWidth,
+      0,
+      frameWidth,
+      frameHeight,
+      column * frameWidth,
+      row * frameHeight,
+      frameWidth,
+      frameHeight
+    );
+  }
+
+  return { canvas, frameCount, columns };
+}
+
 const PLANET_COLOR_NAMES = {
   "#FF0000": "red",
   "#00FF00": "green",
@@ -176,12 +227,51 @@ function getGridLayout(planetCount) {
 
 
 export default class RedCircleScene extends Phaser.Scene {
-  create() {
+  async create() {
     this.planetViews = [];
     this.hoveredPlanet = null;
+    await this.preparePlanetSheet();
     this.createSpaceBackground();
     this.createPlanetInfoFrame();
     this.createSeedForm();
+  }
+
+  async preparePlanetSheet() {
+    let frameCount = PLANET_SHEET.frameCount;
+
+    if (!this.textures.exists(PLANET_SHEET.key)) {
+      const sheetUrl = new URL("./assets/planet_type_a.png", import.meta.url).href;
+      const image = await loadImage(sheetUrl);
+      const packed = packPlanetSheet(image);
+      frameCount = packed.frameCount;
+      const texture = this.textures.addCanvas(PLANET_SHEET.key, packed.canvas);
+      texture.setFilter(Phaser.Textures.FilterMode.NEAREST);
+
+      for (let i = 0; i < frameCount; i++) {
+        const column = i % packed.columns;
+        const row = Math.floor(i / packed.columns);
+        texture.add(
+          i,
+          0,
+          column * PLANET_SHEET.frameWidth,
+          row * PLANET_SHEET.frameHeight,
+          PLANET_SHEET.frameWidth,
+          PLANET_SHEET.frameHeight
+        );
+      }
+    }
+
+    if (!this.anims.exists(PLANET_SHEET.anim)) {
+      this.anims.create({
+        key: PLANET_SHEET.anim,
+        frames: this.anims.generateFrameNumbers(PLANET_SHEET.key, {
+          start: 0,
+          end: frameCount - 1
+        }),
+        frameRate: 20,
+        repeat: -1
+      });
+    }
   }
 
   createSpaceBackground() {
@@ -324,19 +414,19 @@ export default class RedCircleScene extends Phaser.Scene {
       return;
     }
 
-    const { circle, label, ring } = this.hoveredPlanet;
-    circle.setScale(1);
+    const { sprite, label, ring } = this.hoveredPlanet;
+    sprite.setScale(sprite.baseScale);
     ring.setVisible(false);
     label.setColor("#ffffff");
     this.hoveredPlanet = null;
   }
 
-  setPlanetHover(circle, label, ring) {
+  setPlanetHover(sprite, label, ring) {
     this.clearPlanetHover();
-    circle.setScale(1.12);
+    sprite.setScale(sprite.baseScale * 1.12);
     ring.setVisible(true);
     label.setColor("#ffe566");
-    this.hoveredPlanet = { circle, label, ring };
+    this.hoveredPlanet = { sprite, label, ring };
   }
 
   clearPlanets() {
@@ -366,7 +456,11 @@ export default class RedCircleScene extends Phaser.Scene {
       ring.setStrokeStyle(3, 0xffffff);
       ring.setVisible(false);
 
-      const circle = this.add.circle(x, y, radius, color);
+      const sprite = this.add.sprite(x, y, PLANET_SHEET.key);
+      sprite.baseScale = (radius * 2) / PLANET_SHEET.contentSize;
+      sprite.setScale(sprite.baseScale);
+      sprite.setTint(color);
+      sprite.play(PLANET_SHEET.anim);
       const label = this.add.text(x, y + radius + 10, planet.planetName, {
         fontFamily: "sans-serif",
         fontSize: "14px",
@@ -375,7 +469,7 @@ export default class RedCircleScene extends Phaser.Scene {
 
       const showInfo = () => {
         this.hideInfoTimer?.remove();
-        this.setPlanetHover(circle, label, ring);
+        this.setPlanetHover(sprite, label, ring);
         this.showPlanetInfo(planet, x, y, radius);
       };
       const scheduleHide = () => {
@@ -385,14 +479,22 @@ export default class RedCircleScene extends Phaser.Scene {
           this.hidePlanetInfo();
         });
       };
-      circle.setInteractive({ useHandCursor: true });
+      sprite.setInteractive({
+        hitArea: new Phaser.Geom.Circle(
+          PLANET_SHEET.frameWidth / 2,
+          PLANET_SHEET.frameHeight / 2,
+          PLANET_SHEET.contentSize / 2
+        ),
+        hitAreaCallback: Phaser.Geom.Circle.Contains,
+        useHandCursor: true
+      });
       label.setInteractive({ useHandCursor: true });
-      circle.on("pointerover", showInfo);
+      sprite.on("pointerover", showInfo);
       label.on("pointerover", showInfo);
-      circle.on("pointerout", scheduleHide);
+      sprite.on("pointerout", scheduleHide);
       label.on("pointerout", scheduleHide);
 
-      this.planetViews.push(ring, circle, label);
+      this.planetViews.push(ring, sprite, label);
     });
   }
 
