@@ -1,7 +1,7 @@
 import * as Phaser from "https://unpkg.com/phaser@3/dist/phaser.esm.js";
 
 class Planet {
-  constructor(planetType, planetSafety, interestingFeatures, planetColor, planetName, planetSize, offset){
+  constructor(planetType, planetSafety, interestingFeatures, planetColor, planetName, planetSize, offset, planetSprite){
     this.planetType = planetType;
     this.planetSafety = planetSafety;
     this.interestingFeatures = interestingFeatures;
@@ -9,6 +9,7 @@ class Planet {
     this.planetName = planetName;
     this.planetSize = planetSize;
     this.offset = offset;
+    this.planetSprite = planetSprite;
   }
 }
 
@@ -20,6 +21,7 @@ class PCGData {
   static nameComponents = ["ka","ki","ko","ku","ke","sa","si","so","su","se","ta","ti","to","tu","te","to","na","ni","no","nu","ne","ha","hi","ho","hu","he","ma","mi","mo","mu","me","ra","ri","ro","ru","re","la","li","lo","lu","le"]
   static planetColor = ["#FF0000", "#00FF00", "#0000FF", "#FFFF00", "#FF00FF", "#00FFFF", "#FFA500", "#800080", "#008000"]
   static planetSize = ["Small", "Medium", "Large"]
+  static planetSprites = ["planet_type_a", "planet_type_b", "planet_type_c", "planet_type_d", "planet_type_e"]
 
 
 calcSeedSum(seed){
@@ -66,7 +68,8 @@ generatePlanet(seed, layout){
     this.pickFromSeed(PCGData.planetColor, seedSum),
     this.generateName(seed),
     planetSize,
-    this.generateOffset(seed, planetSize, layout)
+    this.generateOffset(seed, planetSize, layout),
+    this.pickFromSeed(PCGData.planetSprites, seedSum)
   );
 }
 
@@ -147,14 +150,12 @@ const PLANET_RADIUS = {
 };
 
 const PLANET_SHEET = {
-  key: "planet_type_a",
-  anim: "planet_type_a_spin",
   frameWidth: 128,
   frameHeight: 128,
-  frameCount: 158,
-  contentSize: 35,
   atlasColumns: 16
 };
+
+const PLANET_SPRITE_KEYS = ["planet_type_a", "planet_type_b", "planet_type_c", "planet_type_d", "planet_type_e"];
 
 function loadImage(url) {
   return new Promise((resolve, reject) => {
@@ -197,6 +198,35 @@ function packPlanetSheet(image) {
   return { canvas, frameCount, columns };
 }
 
+function measurePlanetContentSize(image) {
+  const frameWidth = PLANET_SHEET.frameWidth;
+  const frameHeight = PLANET_SHEET.frameHeight;
+  const canvas = document.createElement("canvas");
+  canvas.width = frameWidth;
+  canvas.height = frameHeight;
+  const context = canvas.getContext("2d");
+  context.drawImage(image, 0, 0, frameWidth, frameHeight, 0, 0, frameWidth, frameHeight);
+
+  const pixels = context.getImageData(0, 0, frameWidth, frameHeight).data;
+  let minX = frameWidth;
+  let minY = frameHeight;
+  let maxX = -1;
+  let maxY = -1;
+
+  for (let y = 0; y < frameHeight; y++) {
+    for (let x = 0; x < frameWidth; x++) {
+      if (pixels[(y * frameWidth + x) * 4 + 3] > 10) {
+        minX = Math.min(minX, x);
+        minY = Math.min(minY, y);
+        maxX = Math.max(maxX, x);
+        maxY = Math.max(maxY, y);
+      }
+    }
+  }
+
+  return Math.max(maxX - minX + 1, maxY - minY + 1);
+}
+
 const PLANET_COLOR_NAMES = {
   "#FF0000": "red",
   "#00FF00": "green",
@@ -230,47 +260,59 @@ export default class RedCircleScene extends Phaser.Scene {
   async create() {
     this.planetViews = [];
     this.hoveredPlanet = null;
-    await this.preparePlanetSheet();
+    await this.preparePlanetSheets();
     this.createSpaceBackground();
     this.createPlanetInfoFrame();
     this.createSeedForm();
   }
 
-  async preparePlanetSheet() {
-    let frameCount = PLANET_SHEET.frameCount;
+  async preparePlanetSheets() {
+    this.planetSheets = {};
 
-    if (!this.textures.exists(PLANET_SHEET.key)) {
-      const sheetUrl = new URL("./assets/planet_type_a.png", import.meta.url).href;
-      const image = await loadImage(sheetUrl);
-      const packed = packPlanetSheet(image);
-      frameCount = packed.frameCount;
-      const texture = this.textures.addCanvas(PLANET_SHEET.key, packed.canvas);
-      texture.setFilter(Phaser.Textures.FilterMode.NEAREST);
+    for (const key of PLANET_SPRITE_KEYS) {
+      const anim = `${key}_spin`;
+      let frameCount = 0;
+      let contentSize = PLANET_SHEET.frameWidth;
 
-      for (let i = 0; i < frameCount; i++) {
-        const column = i % packed.columns;
-        const row = Math.floor(i / packed.columns);
-        texture.add(
-          i,
-          0,
-          column * PLANET_SHEET.frameWidth,
-          row * PLANET_SHEET.frameHeight,
-          PLANET_SHEET.frameWidth,
-          PLANET_SHEET.frameHeight
-        );
+      if (!this.textures.exists(key)) {
+        const sheetUrl = new URL(`./assets/${key}.png`, import.meta.url).href;
+        const image = await loadImage(sheetUrl);
+        const packed = packPlanetSheet(image);
+        frameCount = packed.frameCount;
+        contentSize = measurePlanetContentSize(image);
+        const texture = this.textures.addCanvas(key, packed.canvas);
+        texture.setFilter(Phaser.Textures.FilterMode.NEAREST);
+
+        for (let i = 0; i < frameCount; i++) {
+          const column = i % packed.columns;
+          const row = Math.floor(i / packed.columns);
+          texture.add(
+            i,
+            0,
+            column * PLANET_SHEET.frameWidth,
+            row * PLANET_SHEET.frameHeight,
+            PLANET_SHEET.frameWidth,
+            PLANET_SHEET.frameHeight
+          );
+        }
+      } else {
+        frameCount = this.textures.get(key).frameTotal - 1;
+        contentSize = this.planetSheets[key]?.contentSize || PLANET_SHEET.frameWidth;
       }
-    }
 
-    if (!this.anims.exists(PLANET_SHEET.anim)) {
-      this.anims.create({
-        key: PLANET_SHEET.anim,
-        frames: this.anims.generateFrameNumbers(PLANET_SHEET.key, {
-          start: 0,
-          end: frameCount - 1
-        }),
-        frameRate: 20,
-        repeat: -1
-      });
+      this.planetSheets[key] = { anim, frameCount, contentSize };
+
+      if (!this.anims.exists(anim)) {
+        this.anims.create({
+          key: anim,
+          frames: this.anims.generateFrameNumbers(key, {
+            start: 0,
+            end: frameCount - 1
+          }),
+          frameRate: 20,
+          repeat: -1
+        });
+      }
     }
   }
 
@@ -314,7 +356,8 @@ export default class RedCircleScene extends Phaser.Scene {
   getRawPlanetInfo(planet) {
     return [
       ["Color", planet.planetColor],
-      ["Offset", `[${planet.offset[0]}, ${planet.offset[1]}]`]
+      ["Offset", `[${planet.offset[0]}, ${planet.offset[1]}]`],
+      ["Sprite", planet.planetSprite]
     ];
   }
 
@@ -456,11 +499,12 @@ export default class RedCircleScene extends Phaser.Scene {
       ring.setStrokeStyle(3, 0xffffff);
       ring.setVisible(false);
 
-      const sprite = this.add.sprite(x, y, PLANET_SHEET.key);
-      sprite.baseScale = (radius * 2) / PLANET_SHEET.contentSize;
+      const sheet = this.planetSheets[planet.planetSprite];
+      const sprite = this.add.sprite(x, y, planet.planetSprite);
+      sprite.baseScale = (radius * 2) / sheet.contentSize;
       sprite.setScale(sprite.baseScale);
       sprite.setTint(color);
-      sprite.play(PLANET_SHEET.anim);
+      sprite.play(sheet.anim);
       const label = this.add.text(x, y + radius + 10, planet.planetName, {
         fontFamily: "sans-serif",
         fontSize: "14px",
@@ -483,7 +527,7 @@ export default class RedCircleScene extends Phaser.Scene {
         hitArea: new Phaser.Geom.Circle(
           PLANET_SHEET.frameWidth / 2,
           PLANET_SHEET.frameHeight / 2,
-          PLANET_SHEET.contentSize / 2
+          sheet.contentSize / 2
         ),
         hitAreaCallback: Phaser.Geom.Circle.Contains,
         useHandCursor: true
