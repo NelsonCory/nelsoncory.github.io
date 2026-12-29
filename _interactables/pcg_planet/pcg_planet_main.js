@@ -597,8 +597,10 @@ export default class RedCircleScene extends Phaser.Scene {
       sprite.play(sheet.anim);
       const label = this.add.text(x, y + radius + 10 * layoutScale, planet.planetName, {
         fontFamily: "sans-serif",
-        fontSize: `${Math.max(11, Math.round(14 * layoutScale))}px`,
-        color: "#ffffff"
+        fontSize: `${Math.max(13, Math.round(16 * layoutScale))}px`,
+        color: "#ffffff",
+        backgroundColor: "#000000",
+        padding: { x: 4, y: 2 }
       }).setOrigin(0.5, 0);
 
       const showInfo = () => {
