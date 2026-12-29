@@ -48,17 +48,17 @@ generateName(seed){
   return name.charAt(0).toUpperCase() + name.slice(1);
 }
 
-generateOffset(seed, planetSize, layout){
-  const radius = PLANET_RADIUS[planetSize] || PLANET_RADIUS.Medium;
-  const maxX = Math.max(0, Math.floor(layout.cellWidth / 2 - radius - 12));
-  const maxY = Math.max(0, Math.floor(layout.cellHeight / 2 - radius - 32));
+generateOffset(seed, planetSize, layout, layoutScale){
+  const radius = getPlanetRadius(planetSize, layoutScale);
+  const maxX = Math.max(0, Math.floor(layout.cellWidth / 2 - radius - 12 * layoutScale));
+  const maxY = Math.max(0, Math.floor(layout.cellHeight / 2 - radius - 32 * layoutScale));
   return [
     positiveMod(seed[0], maxX * 2 + 1) - maxX,
     positiveMod(seed[1], maxY * 2 + 1) - maxY
   ];
 }
 
-generatePlanet(seed, layout){
+generatePlanet(seed, layout, layoutScale){
   const seedSum = this.calcSeedSum(seed);
   const planetSize = this.pickFromSeed(PCGData.planetSize, seedSum);
   return new Planet(
@@ -68,19 +68,20 @@ generatePlanet(seed, layout){
     this.pickFromSeed(PCGData.planetColor, seedSum),
     this.generateName(seed),
     planetSize,
-    this.generateOffset(seed, planetSize, layout),
+    this.generateOffset(seed, planetSize, layout, layoutScale),
     this.pickFromSeed(PCGData.planetSprites, seedSum)
   );
 }
 
-generatePlanets(seed){
+generatePlanets(seed, width, height){
   const count = 4 + positiveMod(this.calcSeedSum(seed), 5); // 4 to 8 planets
-  const layout = getGridLayout(count);
+  const layout = getGridLayout(count, width, height);
+  const layoutScale = getLayoutScale(width, height);
   const planets = [];
   let planetSeed = seed;
 
   for (let i = 0; i < count; i++) {
-    planets.push(this.generatePlanet(planetSeed, layout));
+    planets.push(this.generatePlanet(planetSeed, layout, layoutScale));
     planetSeed = advanceSeed(planetSeed);
   }
 
@@ -239,19 +240,29 @@ const PLANET_COLOR_NAMES = {
   "#008000": "dark green"
 };
 
-const CANVAS_WIDTH = 800;
-const CANVAS_HEIGHT = 600;
+const BASE_CANVAS_WIDTH = 800;
+const BASE_CANVAS_HEIGHT = 600;
+const MIN_CANVAS_WIDTH = 280;
+const MIN_CANVAS_HEIGHT = 210;
 
-function getGridLayout(planetCount) {
-  const columns = 4;
+function getLayoutScale(width, height) {
+  return Math.min(1, width / BASE_CANVAS_WIDTH, height / BASE_CANVAS_HEIGHT);
+}
+
+function getPlanetRadius(planetSize, layoutScale) {
+  return (PLANET_RADIUS[planetSize] || PLANET_RADIUS.Medium) * layoutScale;
+}
+
+function getGridLayout(planetCount, width, height) {
+  const columns = width < 520 ? 2 : 4;
   const rows = Math.max(1, Math.ceil(planetCount / columns));
   return {
     columns,
     rows,
     left: 0,
     top: 0,
-    cellWidth: CANVAS_WIDTH / columns,
-    cellHeight: CANVAS_HEIGHT / rows
+    cellWidth: width / columns,
+    cellHeight: height / rows
   };
 }
 
@@ -259,11 +270,76 @@ function getGridLayout(planetCount) {
 export default class RedCircleScene extends Phaser.Scene {
   async create() {
     this.planetViews = [];
+    this.starViews = [];
     this.hoveredPlanet = null;
+    this.currentSeed = null;
+    this.layoutWidth = 0;
+    this.layoutHeight = 0;
+    this.setupResponsiveCanvas();
     await this.preparePlanetSheets();
     this.createSpaceBackground();
     this.createPlanetInfoFrame();
     this.createSeedForm();
+  }
+
+  setupResponsiveCanvas() {
+    this.syncHostSize();
+    this.scale.on("resize", this.onCanvasResize, this);
+    this.onWindowResize = () => {
+      this.syncHostSize();
+      this.scale.refresh();
+    };
+    window.addEventListener("resize", this.onWindowResize);
+    this.events.once(Phaser.Scenes.Events.SHUTDOWN, () => {
+      this.scale.off("resize", this.onCanvasResize, this);
+      window.removeEventListener("resize", this.onWindowResize);
+    });
+    this.scale.refresh();
+  }
+
+  syncHostSize() {
+    const host = this.game.canvas.parentElement;
+    const containerWidth = host.parentElement?.clientWidth || host.clientWidth || BASE_CANVAS_WIDTH;
+    const width = Math.max(MIN_CANVAS_WIDTH, Math.floor(containerWidth));
+    const height = Math.max(MIN_CANVAS_HEIGHT, Math.round(width * BASE_CANVAS_HEIGHT / BASE_CANVAS_WIDTH));
+    host.style.width = "100%";
+    host.style.maxWidth = "100%";
+    host.style.height = `${height}px`;
+    host.style.margin = "0";
+    host.style.padding = "0";
+    host.style.lineHeight = "0";
+    host.style.overflow = "hidden";
+
+    const canvas = this.game.canvas;
+    canvas.style.display = "block";
+    canvas.style.margin = "0";
+    canvas.style.verticalAlign = "top";
+
+    const form = document.querySelector("#planet-seed-form");
+    if (form) {
+      form.style.width = `${host.getBoundingClientRect().width}px`;
+    }
+  }
+
+  onCanvasResize(gameSize) {
+    const width = Math.floor(gameSize.width);
+    const height = Math.floor(gameSize.height);
+    if (width === this.layoutWidth && height === this.layoutHeight) {
+      return;
+    }
+
+    this.layoutWidth = width;
+    this.layoutHeight = height;
+    this.cameras.main.setSize(width, height);
+    if (this.starViews) {
+      this.createSpaceBackground();
+    }
+    this.hidePlanetInfo();
+    this.clearPlanetHover();
+
+    if (this.currentSeed) {
+      this.generateAndDraw(this.currentSeed, false);
+    }
   }
 
   async preparePlanetSheets() {
@@ -318,15 +394,22 @@ export default class RedCircleScene extends Phaser.Scene {
 
   createSpaceBackground() {
     this.cameras.main.setBackgroundColor("#050814");
+    this.starViews.forEach((star) => star.destroy());
+    this.starViews = [];
 
-    const starCount = 110;
+    const width = this.scale.width;
+    const height = this.scale.height;
+    if (!width || !height) {
+      return;
+    }
+    const starCount = Math.max(60, Math.round(110 * (width * height) / (BASE_CANVAS_WIDTH * BASE_CANVAS_HEIGHT)));
     for (let i = 0; i < starCount; i++) {
-      const x = (i * 97 + 23) % CANVAS_WIDTH;
-      const y = (i * 53 + 41) % CANVAS_HEIGHT;
+      const x = (i * 97 + 23) % width;
+      const y = (i * 53 + 41) % height;
       const radius = i % 11 === 0 ? 2 : 1;
       const color = i % 7 === 0 ? 0xc9d7ff : 0xffffff;
       const alpha = 0.45 + (i % 5) * 0.11;
-      this.add.circle(x, y, radius, color, alpha).setDepth(-1);
+      this.starViews.push(this.add.circle(x, y, radius, color, alpha).setDepth(-1));
     }
   }
 
@@ -424,7 +507,7 @@ export default class RedCircleScene extends Phaser.Scene {
   }
 
   showPlanetInfo(planet, x, y, radius) {
-    const frameWidth = 260;
+    const frameWidth = Math.min(260, this.scale.width - 16);
     this.infoName.setText(planet.planetName);
     this.infoName.setX(frameWidth / 2);
     this.infoText.setText(this.describePlanet(planet));
@@ -449,7 +532,7 @@ export default class RedCircleScene extends Phaser.Scene {
   }
 
   hidePlanetInfo() {
-    this.infoFrame.setVisible(false);
+    this.infoFrame?.setVisible(false);
   }
 
   clearPlanetHover() {
@@ -482,7 +565,8 @@ export default class RedCircleScene extends Phaser.Scene {
   drawPlanets(planets) {
     this.clearPlanets();
 
-    const layout = getGridLayout(planets.length);
+    const layout = getGridLayout(planets.length, this.scale.width, this.scale.height);
+    const layoutScale = getLayoutScale(this.scale.width, this.scale.height);
 
     planets.forEach((planet, index) => {
       const column = index % layout.columns;
@@ -492,11 +576,11 @@ export default class RedCircleScene extends Phaser.Scene {
       const [xOffset, yOffset] = planet.offset;
       const x = spaceX + xOffset;
       const y = spaceY + yOffset;
-      const radius = PLANET_RADIUS[planet.planetSize] || PLANET_RADIUS.Medium;
+      const radius = getPlanetRadius(planet.planetSize, layoutScale);
       const color = Phaser.Display.Color.HexStringToColor(planet.planetColor).color;
 
-      const ring = this.add.circle(x, y, radius + 8, 0xffffff, 0);
-      ring.setStrokeStyle(3, 0xffffff);
+      const ring = this.add.circle(x, y, radius + 8 * layoutScale, 0xffffff, 0);
+      ring.setStrokeStyle(Math.max(2, 3 * layoutScale), 0xffffff);
       ring.setVisible(false);
 
       const sheet = this.planetSheets[planet.planetSprite];
@@ -505,9 +589,9 @@ export default class RedCircleScene extends Phaser.Scene {
       sprite.setScale(sprite.baseScale);
       sprite.setTint(color);
       sprite.play(sheet.anim);
-      const label = this.add.text(x, y + radius + 10, planet.planetName, {
+      const label = this.add.text(x, y + radius + 10 * layoutScale, planet.planetName, {
         fontFamily: "sans-serif",
-        fontSize: "14px",
+        fontSize: `${Math.max(11, Math.round(14 * layoutScale))}px`,
         color: "#ffffff"
       }).setOrigin(0.5, 0);
 
@@ -550,34 +634,45 @@ export default class RedCircleScene extends Phaser.Scene {
       existingForm.remove();
     }
 
+    if (!document.querySelector("#planet-seed-form-style")) {
+      const style = document.createElement("style");
+      style.id = "planet-seed-form-style";
+      style.textContent = [
+        "#planet-seed-form input::selection { background:#ffffff; color:#111111; }",
+        "#planet-seed-form input::-moz-selection { background:#ffffff; color:#111111; }",
+        "#planet-seed-form input:focus { outline:2px solid #ffffff; outline-offset:1px; border-color:#ffffff; }",
+        "#planet-seed-form input, #planet-seed-form button { margin:0; height:26px; box-sizing:border-box; vertical-align:middle; }"
+      ].join("");
+      document.head.appendChild(style);
+    }
+
     const form = document.createElement("form");
     form.id = "planet-seed-form";
     form.style.cssText = [
       "display:flex",
-      "flex-direction:column",
-      "gap:8px",
+      "flex-direction:row",
+      "flex-wrap:wrap",
+      "gap:6px 10px",
       "align-items:center",
-      "margin:12px auto 0",
-      "padding:12px 16px",
-      "width:fit-content",
-      "max-width:800px",
+      "justify-content:center",
+      "box-sizing:border-box",
+      "margin:0",
+      "padding:6px 10px",
+      "width:100%",
+      "max-width:100%",
       "background:#1a1a1a",
       "color:#f2f2f2",
       "border:1px solid #333333",
+      "border-top:none",
       "font-family:sans-serif"
     ].join(";");
 
     const prompt = document.createElement("p");
-    prompt.textContent = "Enter two numbers for the seed:";
-    prompt.style.cssText = "margin:0;white-space:nowrap;text-align:center;color:#f2f2f2;";
+    prompt.textContent = "Enter Seed Values:";
+    prompt.style.cssText = "margin:0;white-space:nowrap;text-align:center;color:#f2f2f2;font-size:13px;line-height:1.2;";
 
     const fields = document.createElement("div");
-    fields.style.cssText = "display:flex;gap:12px;justify-content:center;";
-
-    const firstField = document.createElement("label");
-    firstField.htmlFor = "planet-seed-first";
-    firstField.textContent = "First number";
-    firstField.style.cssText = "display:flex;flex-direction:column;gap:4px;font-size:14px;color:#f2f2f2;";
+    fields.style.cssText = "display:flex;gap:8px;justify-content:center;align-items:center;flex-wrap:wrap;";
 
     const firstInput = document.createElement("input");
     firstInput.id = "planet-seed-first";
@@ -586,14 +681,9 @@ export default class RedCircleScene extends Phaser.Scene {
     firstInput.placeholder = "13";
     firstInput.autocomplete = "off";
     firstInput.required = true;
-    firstInput.style.cssText = "width:100px;padding:6px 8px;font-size:16px;background:#111111;color:#f2f2f2;border:1px solid #444444;";
+    firstInput.setAttribute("aria-label", "First number");
+    firstInput.style.cssText = "width:72px;height:26px;margin:0;padding:3px 6px;font-size:14px;line-height:1.2;box-sizing:border-box;vertical-align:middle;background:#111111;color:#f2f2f2;border:1px solid #444444;";
     restrictToNumbers(firstInput);
-    firstField.appendChild(firstInput);
-
-    const secondField = document.createElement("label");
-    secondField.htmlFor = "planet-seed-second";
-    secondField.textContent = "Second number";
-    secondField.style.cssText = "display:flex;flex-direction:column;gap:4px;font-size:14px;color:#f2f2f2;";
 
     const secondInput = document.createElement("input");
     secondInput.id = "planet-seed-second";
@@ -602,37 +692,41 @@ export default class RedCircleScene extends Phaser.Scene {
     secondInput.placeholder = "7";
     secondInput.autocomplete = "off";
     secondInput.required = true;
-    secondInput.style.cssText = "width:100px;padding:6px 8px;font-size:16px;background:#111111;color:#f2f2f2;border:1px solid #444444;";
+    secondInput.setAttribute("aria-label", "Second number");
+    secondInput.style.cssText = "width:72px;height:26px;margin:0;padding:3px 6px;font-size:14px;line-height:1.2;box-sizing:border-box;vertical-align:middle;background:#111111;color:#f2f2f2;border:1px solid #444444;";
     restrictToNumbers(secondInput);
-    secondField.appendChild(secondInput);
 
-    fields.append(firstField, secondField);
+    fields.append(firstInput, secondInput);
 
     const actions = document.createElement("div");
-    actions.style.cssText = "display:flex;gap:8px;justify-content:center;";
+    actions.style.cssText = "display:flex;gap:6px;justify-content:center;align-items:center;";
 
     const button = document.createElement("button");
     button.type = "submit";
-    button.textContent = "Submit";
-    button.style.cssText = "padding:6px 16px;font-size:16px;cursor:pointer;background:#2b2b2b;color:#f2f2f2;border:1px solid #555555;";
+    button.textContent = "Generate";
+    button.style.cssText = "height:26px;margin:0;padding:3px 10px;font-size:14px;line-height:1.2;box-sizing:border-box;vertical-align:middle;cursor:pointer;background:#2b2b2b;color:#f2f2f2;border:1px solid #555555;";
 
     const randomButton = document.createElement("button");
     randomButton.type = "button";
     randomButton.textContent = "Random";
-    randomButton.style.cssText = "padding:6px 16px;font-size:16px;cursor:pointer;background:#2b2b2b;color:#f2f2f2;border:1px solid #555555;";
+    randomButton.style.cssText = "height:26px;margin:0;padding:3px 10px;font-size:14px;line-height:1.2;box-sizing:border-box;vertical-align:middle;cursor:pointer;background:#2b2b2b;color:#f2f2f2;border:1px solid #555555;";
 
     actions.append(button, randomButton);
     form.append(prompt, fields, actions);
     canvasParent.after(form);
+    this.syncHostSize();
 
-    const generateFromSeed = (seed) => {
+    this.generateAndDraw = (seed, log = true) => {
+      this.currentSeed = seed;
       const pcgData = new PCGData();
-      const planets = pcgData.generatePlanets(seed);
+      const planets = pcgData.generatePlanets(seed, this.scale.width, this.scale.height);
 
-      console.log("Generating planets with seed:", seed);
-      planets.forEach((planet, index) => {
-        console.log(`Planet ${index + 1}:`, planet);
-      });
+      if (log) {
+        console.log("Generating planets with seed:", seed);
+        planets.forEach((planet, index) => {
+          console.log(`Planet ${index + 1}:`, planet);
+        });
+      }
 
       this.drawPlanets(planets);
     };
@@ -646,19 +740,19 @@ export default class RedCircleScene extends Phaser.Scene {
         return;
       }
 
-      generateFromSeed(seed);
+      this.generateAndDraw(seed);
     });
 
     randomButton.addEventListener("click", () => {
       const seed = createRandomSeed();
       firstInput.value = String(seed[0]);
       secondInput.value = String(seed[1]);
-      generateFromSeed(seed);
+      this.generateAndDraw(seed);
     });
 
     const initialSeed = createRandomSeed();
     firstInput.value = String(initialSeed[0]);
     secondInput.value = String(initialSeed[1]);
-    generateFromSeed(initialSeed);
+    this.generateAndDraw(initialSeed);
   }
 }

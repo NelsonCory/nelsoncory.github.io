@@ -20,12 +20,20 @@ import * as Phaser from "https://cdn.jsdelivr.net/npm/phaser@3/dist/phaser.esm.j
 
   import RedCircleScene from "{{ '../_interactables/pcg_planet/pcg_planet_main.js' | relative_url }}";
 
+  const host = document.getElementById("red-circle");
+  host.style.width = "100%";
+  host.style.height = `${Math.max(210, Math.round((host.parentElement?.clientWidth || 800) * 0.75))}px`;
+
   new Phaser.Game({
     type: Phaser.AUTO,
-    width: 800,
-    height: 600,
     parent: "red-circle",
-    backgroundColor: "#1d1d1d",
+    backgroundColor: "#050814",
+    scale: {
+      mode: Phaser.Scale.RESIZE,
+      width: "100%",
+      height: "100%",
+      expandParent: false
+    },
     scene: RedCircleScene
   });
 </script>
