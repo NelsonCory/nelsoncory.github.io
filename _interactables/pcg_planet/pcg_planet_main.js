@@ -94,6 +94,12 @@ function positiveMod(value, modulus) {
   return ((value % modulus) + modulus) % modulus;
 }
 
+function starNoise(index, salt) {
+  let n = Math.imul(index + 1, 374761393) + Math.imul(salt + 1, 668265263);
+  n = Math.imul(n ^ (n >>> 13), 1274126177);
+  return ((n ^ (n >>> 16)) >>> 0) / 4294967296;
+}
+
 function advanceSeed(seed) {
   return [seed[1], seed[0] + seed[1]];
 }
@@ -404,11 +410,11 @@ export default class RedCircleScene extends Phaser.Scene {
     }
     const starCount = Math.max(60, Math.round(110 * (width * height) / (BASE_CANVAS_WIDTH * BASE_CANVAS_HEIGHT)));
     for (let i = 0; i < starCount; i++) {
-      const x = (i * 97 + 23) % width;
-      const y = (i * 53 + 41) % height;
-      const radius = i % 11 === 0 ? 2 : 1;
-      const color = i % 7 === 0 ? 0xc9d7ff : 0xffffff;
-      const alpha = 0.45 + (i % 5) * 0.11;
+      const x = starNoise(i, 1) * width;
+      const y = starNoise(i, 2) * height;
+      const radius = starNoise(i, 3) > 0.9 ? 2 : 1;
+      const color = starNoise(i, 4) > 0.78 ? 0xc9d7ff : 0xffffff;
+      const alpha = 0.32 + starNoise(i, 5) * 0.63;
       this.starViews.push(this.add.circle(x, y, radius, color, alpha).setDepth(-1));
     }
   }
