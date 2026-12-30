@@ -729,24 +729,12 @@ export default class RedCircleScene extends Phaser.Scene {
       const pcgData = new PCGData();
       const planets = pcgData.generatePlanets(seed, this.scale.width, this.scale.height);
 
-      if (log) {
-        console.log("Generating planets with seed:", seed);
-        planets.forEach((planet, index) => {
-          console.log(`Planet ${index + 1}:`, planet);
-        });
-      }
-
       this.drawPlanets(planets);
     };
 
     form.addEventListener("submit", (event) => {
       event.preventDefault();
       const seed = parseSeed(firstInput.value, secondInput.value);
-
-      if (!seed) {
-        console.log("Please enter two numbers for the seed.");
-        return;
-      }
 
       this.generateAndDraw(seed);
     });
